@@ -1,43 +1,62 @@
+name: fable-broker
+
+x-broker-env: &broker-env
+  AMQP_URL: amqp://guest:guest@amqp:5672//
+  REDIS_URL: redis://redis:6379/0
+  NEO4J_URL: bolt://neo4j:7687
+  PPRL_SERVICE_BASE_URL: http://matcher:8080
+
+
 services:
 
   neo4j:
     image: neo4j:5.26.27-community
+    restart: unless-stopped
     environment:
       - NEO4J_AUTH=none
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
     healthcheck:
       test: [ "CMD", "cypher-shell", "RETURN 1" ]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
 
   amqp:
     image: rabbitmq:3.13.7
+    restart: unless-stopped
     healthcheck:
       test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
 
   redis:
     image: redis:8.6.4
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: [ "CMD", "redis-cli", "ping" ]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
 
   matcher:
-    image: ghcr.io/ul-mds/fable-pprl-service
-    pull_policy: always
+    image: ghcr.io/ul-mds/fable-pprl-service  # It is good practice to specify the image version.
+    pull_policy: always  # Should be removed, if the image version is specified.
+    restart: unless-stopped
     environment:
       - ROLE=linkage_unit
 
   broker-worker:
-    image: ghcr.io/ul-mds/fable-broker
-    pull_policy: always
+    image: ghcr.io/ul-mds/fable-broker  # It is good practice to specify the image version.
+    pull_policy: always  # Should be removed, if the image version is specified.
+    restart: unless-stopped
     command: [ "celery", "-A", "fable_broker.worker.celery", "worker", "--loglevel", "INFO" ]
     # Note that the celery does not automatically rotate its log files. It is recommended to either rotate the log file
     # with an external tool or to not create a log file at all.
@@ -52,34 +71,34 @@ services:
       matcher:
         condition: service_healthy
     environment:
-      - AMQP_URL=amqp://guest:guest@amqp:5672//
-      - REDIS_URL=redis://redis:6379/0
-      - NEO4J_URL=bolt://neo4j:7687
-      - PPRL_SERVICE_BASE_URL=http://matcher:8080
+      <<: *broker-env
     healthcheck:
       test: [ "CMD", "celery", "-A", "fable_broker.worker.celery", "inspect", "ping" ]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
 
   broker-api:
-    image: ghcr.io/ul-mds/fable-broker
-    pull_policy: always
+    image: ghcr.io/ul-mds/fable-broker  # It is good practice to specify the image version.
+    pull_policy: always  # Should be removed, if the image version is specified.
+    restart: unless-stopped
     command: [ "uvicorn", "fable_broker.server:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "4", "--log-config", "config/logging.yaml" ]
     depends_on:
       broker-worker:
         condition: service_healthy
     environment:
-      - AMQP_URL=amqp://guest:guest@amqp:5672//
-      - REDIS_URL=redis://redis:6379/0
-      - NEO4J_URL=bolt://neo4j:7687
-      - PPRL_SERVICE_BASE_URL=http://matcher:8080
+      <<: *broker-env
     ports:
       - "8080:8080"
     healthcheck:
       test: [ "CMD", "python", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8080/health'); sys.exit(0)" ]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+volumes:
+  neo4j_data:
+  neo4j_logs:
+  redis_data:
