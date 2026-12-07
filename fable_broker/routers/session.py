@@ -326,10 +326,11 @@ async def get_results(
         matches = get_matches_for_client(driver, session_hash, req.client.get_secret_value())
 
         logger.info(
-            "Successfully returned %s matches for %s session %s",
+            "Successfully returned %s matches for %s session %s ('show_unfinished_results' set to %s)",
             len(matches),
             "finished" if matching_finished else "unfinished",
             session_hash,
+            str(req.show_unfinished_results),
         )
 
         return ClientResultResponse(
