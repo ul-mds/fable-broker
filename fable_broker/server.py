@@ -104,9 +104,12 @@ async def lifespan(app_: FastAPI) -> AsyncIterator[None]:
 
     await _clear_expired_sessions()
 
+    logger.info("The Broker service (v%s) successfully started", __version__)
+
     yield
 
     stack.close()
+    logger.info("The Broker service successfully stopped")
 
 
 app = FastAPI(

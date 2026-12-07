@@ -96,8 +96,8 @@ async def create_session(
     else:
         redis_client.set(session_key, match_session.model_dump_json(), nx=True)
 
-    logger.debug(
-        "Created a new session under the hash %s, expires at %s (%s seconds from now)",
+    logger.info(
+        "Created a new session under the key %s, expires at %s (%s seconds from now)",
         session_key,
         datetime.fromtimestamp(exp_ts, tz=timezone.utc).isoformat(),
         req.expires_in,
@@ -151,6 +151,8 @@ async def delete_session(
     background_tasks.add_task(_delete_session_async, session_hash, match_session, driver)
     redis_client.unlink(session_key)
 
+    logger.info("Successfully deleted session %s", session_hash)
+
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -179,7 +181,7 @@ async def refresh_session(
 
     update_match_session(session_key, redis_client, _update_expiration)
 
-    logger.debug(
+    logger.info(
         "Refreshed session %s, expires at %s (%s seconds from now)",
         session_hash,
         datetime.fromtimestamp(exp_ts, tz=timezone.utc).isoformat(),
@@ -289,6 +291,8 @@ async def submit_vectors(
         session_key,
     )
 
+    logger.info("Successfully submitted %s vectors", len(req.vectors))
+
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -314,9 +318,21 @@ async def get_results(
             break
 
     if not matching_finished and not req.show_unfinished_results:
+        logger.info(
+            "Returned not matches because matching hasn't finished and 'show_unfinished_results' is set to False."
+        )
         return ClientResultResponse(finished=matching_finished, matches=[])
     else:
+        matches = get_matches_for_client(driver, session_hash, req.client.get_secret_value())
+
+        logger.info(
+            "Successfully returned %s matches for %s session %s",
+            len(matches),
+            "finished" if matching_finished else "unfinished",
+            session_hash,
+        )
+
         return ClientResultResponse(
             finished=matching_finished,
-            matches=get_matches_for_client(driver, session_hash, req.client.get_secret_value()),
+            matches=matches,
         )
