@@ -59,7 +59,7 @@ def clear_expired_sessions(
 
                 n_sessions_deleted += 1
 
-    logger.debug(f"Successfully deleted {n_sessions_deleted} session(s)")
+    logger.debug("Successfully deleted %s session(s)", n_sessions_deleted)
 
 
 @asynccontextmanager
