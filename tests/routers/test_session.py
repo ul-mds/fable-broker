@@ -14,7 +14,10 @@ from fable_model.match import MatchConfig, SimilarityMeasure, SimilarityAggregat
 from fastapi import status
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from redis import Redis
 
+from fable_broker.config import Settings
+from fable_broker.utils import hash_string
 from tests.helpers import detail_of, assert_eventually, random_b64
 
 
@@ -115,8 +118,11 @@ def test_delete(
     test_client: TestClient,
     rng: Random,
     secret_factory: Callable[[], SecretStr],
+    redis_client: Redis,
+    settings: Settings,
 ):
     session = secret_factory()
+    session_hash = hash_string(session.get_secret_value())
 
     r = test_client.post(
         "/session",
@@ -143,9 +149,10 @@ def test_delete(
     )
 
     assert r.status_code == status.HTTP_202_ACCEPTED
+    assert not redis_client.exists(settings.redis.session_key(session_hash))
 
 
-def test_delete_400_on_delete_invalid_session(
+def test_delete_404_on_delete_invalid_session(
     test_client: TestClient,
     rng: Random,
     secret_factory: Callable[[], SecretStr],
@@ -174,7 +181,7 @@ def test_delete_400_on_delete_invalid_session(
         ).model_dump(),
     )
 
-    assert r.status_code == status.HTTP_400_BAD_REQUEST
+    assert r.status_code == status.HTTP_404_NOT_FOUND
     assert detail_of(r) == "Session doesn't exist"
 
 
@@ -254,7 +261,7 @@ def test_update(
     assert_eventually(_test_for_update)
 
 
-def test_update_400_on_invalid_session(
+def test_update_404_on_invalid_session(
     test_client: TestClient,
     rng: Random,
     secret_factory: Callable[[], SecretStr],
@@ -283,7 +290,7 @@ def test_update_400_on_invalid_session(
         ).model_dump(),
     )
 
-    assert r.status_code == status.HTTP_400_BAD_REQUEST
+    assert r.status_code == status.HTTP_404_NOT_FOUND
     assert detail_of(r) == "Session doesn't exist"
 
 

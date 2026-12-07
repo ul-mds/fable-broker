@@ -13,7 +13,7 @@ def detail_of(r: Response) -> str:
 
 
 def random_b64(rng: Random) -> str:
-    return base64.b64encode(rng.randbytes(16)).decode("utf-8")
+    return base64.urlsafe_b64encode(rng.randbytes(16)).decode("utf-8")
 
 
 def random_vec(rng: Random) -> BitVectorEntity:

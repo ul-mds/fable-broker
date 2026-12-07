@@ -1,7 +1,6 @@
 from random import Random
 from typing import Callable
 
-from _pytest.monkeypatch import MonkeyPatch
 from fable_model.broker import (
     SessionCreationResponse,
     ClientSubmissionRequest,
@@ -12,8 +11,11 @@ from fable_model.broker import (
 from fastapi.testclient import TestClient
 from fastapi import status
 from pydantic import SecretStr
+from redis import Redis
 
-from fable_broker.dependencies import get_session_mapping
+from fable_broker.dependencies import get_match_session
+from fable_broker.internal.state import MatchSession
+from fable_broker.server import app
 from tests.helpers import random_meta_vec, assert_eventually, detail_of
 
 
@@ -76,13 +78,13 @@ def test_result(
 
 
 def test_unfinished_matching(
-    monkeypatch: MonkeyPatch,
     test_client: TestClient,
     rng: Random,
     match_session: SessionCreationResponse,
     secret_factory: Callable[[], SecretStr],
+    session_key: str,
+    redis_client: Redis,
 ):
-    session = get_session_mapping()[match_session.session]
     client = secret_factory()
 
     r = test_client.post(
@@ -103,25 +105,42 @@ def test_unfinished_matching(
 
         def revoke(self): ...
 
-    monkeypatch.setattr(session, "match_tasks", [UnfinishedTask()])
+    raw = redis_client.get(session_key)
+    assert raw is not None, "The session state should be initialized."
+    match_session_state = MatchSession.model_validate_json(raw)
 
-    r = test_client.post(
-        "/session/result",
-        json=ClientResultRequest(
-            session=match_session.session,
-            client=client,
-        ).model_dump(),
-    )
+    match_session_state.tasks = [UnfinishedTask()]
 
-    assert r.status_code == status.HTTP_200_OK, r.text
+    old_override = app.dependency_overrides.get(get_match_session, None)
 
-    resp = ClientResultResponse(**r.json())
+    def override_match_session_state():
+        return match_session_state
 
-    assert not resp.finished
-    assert resp.matches == []
+    try:
+        app.dependency_overrides[get_match_session] = override_match_session_state
+
+        r = test_client.post(
+            "/session/result",
+            json=ClientResultRequest(
+                session=match_session.session,
+                client=client,
+            ).model_dump(),
+        )
+
+        assert r.status_code == status.HTTP_200_OK, r.text
+
+        resp = ClientResultResponse(**r.json())
+
+        assert not resp.finished
+        assert resp.matches == []
+    finally:
+        if old_override is not None:
+            app.dependency_overrides[get_match_session] = old_override
+        else:
+            del app.dependency_overrides[get_match_session]
 
 
-def test_400_on_invalid_session(
+def test_404_on_invalid_session(
     test_client: TestClient,
     rng: Random,
     secret_factory: Callable[[], SecretStr],
@@ -134,7 +153,7 @@ def test_400_on_invalid_session(
         ).model_dump(),
     )
 
-    assert r.status_code == status.HTTP_400_BAD_REQUEST
+    assert r.status_code == status.HTTP_404_NOT_FOUND, r.text
     assert detail_of(r) == "Session doesn't exist"
 
 

@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+import time
+import hmac
 import logging
 
 from celery.result import AsyncResult
@@ -21,13 +22,23 @@ from fastapi import APIRouter, status, Depends, HTTPException, Response
 from neo4j import Driver
 from starlette.background import BackgroundTasks
 from pydantic import SecretStr
+from redis import Redis
 
 from fable_broker.config import Settings
-from fable_broker.dependencies import get_settings, next_secret, get_session_mapping, get_pprl_client, get_neo4j_driver
+from fable_broker.dependencies import (
+    get_settings,
+    next_secret,
+    get_redis_client,
+    get_pprl_client,
+    get_neo4j_driver,
+    get_match_session,
+    get_session_key,
+    get_session_hash,
+)
 from fable_broker.internal.graph import delete_for_session, get_vector_ids_for_client, get_matches_for_client
-from fable_broker.internal.state import MatchSession
-from fable_broker.internal.utils import random_vector, mask_string
+from fable_broker.internal.state import MatchSession, update_match_session
 from fable_broker.worker.tasks import persist_client_vectors, match_and_persist
+from fable_broker.utils import hash_string, random_vector, mask_string, cancel_and_delete_task
 
 
 logger = logging.getLogger(__name__)
@@ -39,8 +50,9 @@ async def create_session(
     req: SessionCreationRequest,
     settings: Settings = Depends(get_settings),
     session_token: SecretStr = Depends(next_secret),
-    session_mapping: dict[SecretStr, MatchSession] = Depends(get_session_mapping),
-    client: PPRLClient = Depends(get_pprl_client),
+    pprl_client: PPRLClient = Depends(get_pprl_client),
+    redis_client: Redis = Depends(get_redis_client),
+    session_key: str = Depends(get_session_key),
 ):
     """
     Registers a new match session. First, validates the provided match config by sending an example request to the
@@ -55,7 +67,7 @@ async def create_session(
 
     # Perform a sample request against the match service to check if the config is valid.
     try:
-        client.match(
+        pprl_client.match(
             BaseMatchRequest(config=req.match_config).with_vectors(
                 domain_lst=[random_vector()],
                 range_lst=[random_vector()],
@@ -65,25 +77,26 @@ async def create_session(
         if e.error_type == "validation":
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid match configuration")
         else:
-            logger.error("Unexpected HTTP error while trying to perform test match", exc_info=True)
+            logger.exception("Unexpected HTTP error while trying to perform test match")
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Unexpected response from match service")
 
     # Compute the expiration timestamp.
-    exp_dur = timedelta(seconds=req.expires_in)
-    exp_dt = datetime.now() + exp_dur
-    exp_ts = int(exp_dt.timestamp())
+    exp_ts = int(time.time()) + req.expires_in
 
-    match_session = MatchSession(req.match_config, session_token, exp_ts)
+    match_session = MatchSession(
+        config=req.match_config,
+        token=hash_string(session_token.get_secret_value()),
+        expires_at=exp_ts,
+    )
 
     # Check that the session isn't already taken.
-    if req.session in session_mapping:
+    if redis_client.exists(session_key):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Session already exists")
-
-    session_mapping[req.session] = match_session
+    else:
+        redis_client.set(session_key, match_session.model_dump_json(), nx=True)
 
     logger.debug(
-        f"Created new session {mask_string(req.session.get_secret_value())}, expires at {exp_ts} "
-        f"({str(exp_dur)} from now)"
+        f"Created a new session under the hash {session_key}, expires at {exp_ts} ({req.expires_in} seconds from now)"
     )
 
     return SessionCreationResponse(session=req.session, token=session_token, expires_at=exp_ts)
@@ -92,13 +105,8 @@ async def create_session(
 @router.get("/{session}", response_model=SessionGetResponse, status_code=status.HTTP_200_OK)
 async def get_session(
     session: SecretStr,
-    session_mapping: dict[SecretStr, MatchSession] = Depends(get_session_mapping),
+    match_session: MatchSession = Depends(get_match_session),
 ):
-    if session not in session_mapping:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Session doesn't exist")
-
-    match_session = session_mapping[session]
-
     return SessionGetResponse(
         match_config=match_session.config,
         expires_at=match_session.expires_at,
@@ -107,43 +115,37 @@ async def get_session(
 
 
 async def _delete_session_async(
-    req: SessionDeletionRequest,
+    session_hash: str,
     match_session: MatchSession,
     driver: Driver,
 ):
-    logger.debug(
-        f"Session cancellation requested, stopping tasks and deleting data for "
-        f"{mask_string(req.session.get_secret_value())}..."
-    )
+    logger.debug(f"Session cancellation requested, stopping tasks and deleting data for {session_hash}...")
 
-    for task in match_session.match_tasks:
-        if not task.ready():
-            task.revoke()
+    for task in match_session.tasks:
+        cancel_and_delete_task(task)
 
-    delete_for_session(driver, req.session.get_secret_value())
+    delete_for_session(driver, session_hash)
 
 
 @router.delete("", status_code=status.HTTP_202_ACCEPTED, response_model=None)
 async def delete_session(
     req: SessionDeletionRequest,
     background_tasks: BackgroundTasks,
-    session_mapping: dict[SecretStr, MatchSession] = Depends(get_session_mapping),
     driver: Driver = Depends(get_neo4j_driver),
+    match_session: MatchSession = Depends(get_match_session),
+    session_hash: str = Depends(get_session_hash),
+    session_key: str = Depends(get_session_key),
+    redis_client: Redis = Depends(get_redis_client),
 ):
     """
     Checks whether the session that is supposed to be deleted is registered. If so, tries to match the provided
     token against the assigned session token. If equal, the session is deleted.
     """
-    if req.session not in session_mapping:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Session doesn't exist")
-
-    match_session = session_mapping[req.session]
-
-    if match_session.token != req.token:
+    if not hmac.compare_digest(match_session.token, hash_string(req.token.get_secret_value())):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect session token")
 
-    del session_mapping[req.session]
-    background_tasks.add_task(_delete_session_async, req, match_session, driver)
+    background_tasks.add_task(_delete_session_async, session_hash, match_session, driver)
+    redis_client.unlink(session_key)
 
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
@@ -152,28 +154,29 @@ async def delete_session(
 async def refresh_session(
     req: SessionUpdateRequest,
     settings: Settings = Depends(get_settings),
-    session_mapping: dict[SecretStr, MatchSession] = Depends(get_session_mapping),
+    match_session: MatchSession = Depends(get_match_session),
+    redis_client: Redis = Depends(get_redis_client),
+    session_hash: str = Depends(get_session_hash),
+    session_key: str = Depends(get_session_key),
 ):
     """
     Checks whether the session that is supposed to be updated is registered. If so, tries to match the provided
     token against the assigned session token. If equal, the expiration timestamp of the session is extended by
     the server-configured duration.
     """
-    if req.session not in session_mapping:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Session doesn't exist")
-
-    match_session = session_mapping[req.session]
-    if match_session.token != req.token:
+    if not hmac.compare_digest(match_session.token, hash_string(req.token.get_secret_value())):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect session token")
 
-    exp_dt = datetime.now() + timedelta(seconds=settings.refresh_session_interval)
-    exp_ts = int(exp_dt.timestamp())
+    # Calculate new expiration timestamp.
+    exp_ts = int(time.time()) + settings.refresh_session_interval
 
-    match_session.expires_at = exp_ts
+    def _update_expiration(match_session_: MatchSession):
+        match_session_.expires_at = exp_ts
+
+    update_match_session(session_key, redis_client, _update_expiration)
 
     logger.debug(
-        f"Refreshed session {mask_string(req.session.get_secret_value())}, expires at {exp_ts} "
-        f"({str(timedelta(seconds=settings.refresh_session_interval))} from now)"
+        f"Refreshed session {session_hash}, expires at {exp_ts} ({settings.refresh_session_interval} seconds from now)"
     )
 
     return SessionUpdateResponse(
@@ -186,14 +189,24 @@ async def _submit_vectors_async(
     req: ClientSubmissionRequest,
     match_session: MatchSession,
     driver: Driver,
+    redis_client: Redis,
+    session_hash: str,
+    session_key: str,
 ):
     logger.debug(f"Preparing {len(req.vectors)} vectors from client {mask_string(req.client.get_secret_value())}...")
 
+    new_tasks: list[AsyncResult] = []
+
+    def _append_task(match_session_: MatchSession):
+        match_session_.tasks.extend(new_tasks)
+
     task: AsyncResult = persist_client_vectors.delay(
-        req.session.get_secret_value(),
+        session_hash,
         req.client.get_secret_value(),
         [v.model_dump() for v in req.vectors],
     )
+
+    new_tasks.append(task)
 
     vector_ids: list[str] = task.get(timeout=10)
 
@@ -208,49 +221,62 @@ async def _submit_vectors_async(
         range_lst.append(
             ClientVectorBatch(
                 client=other_client,
-                ids=get_vector_ids_for_client(driver, req.session.get_secret_value(), other_client.get_secret_value()),
+                ids=get_vector_ids_for_client(driver, session_hash, other_client.get_secret_value()),
             )
         )
 
     if len(range_lst) == 0:
         logger.debug("No other clients submitted vectors")
+        update_match_session(session_key, redis_client, _append_task)
         return
 
     logger.debug(f"Submitting task to perform matching against {len(range_lst)} other client(s)...")
 
-    match_session.match_tasks.append(
-        match_and_persist.delay(
-            VectorMatchBatch(
-                domain=ClientVectorBatch(
-                    client=req.client,
-                    ids=vector_ids,
-                ),
-                range=range_lst,
-                session=req.session,
-                config=match_session.config,
-            ).model_dump(),
-        )
+    task: AsyncResult = match_and_persist.delay(
+        VectorMatchBatch(
+            domain=ClientVectorBatch(
+                client=req.client,
+                ids=vector_ids,
+            ),
+            range=range_lst,
+            session=SecretStr(session_hash),  # TODO: does not have to be a secret
+            config=match_session.config,
+        ).model_dump(),
     )
+
+    new_tasks.append(task)
+
+    update_match_session(session_key, redis_client, _append_task)
 
 
 @router.post("/submit", status_code=status.HTTP_202_ACCEPTED, response_model=None)
 async def submit_vectors(
     req: ClientSubmissionRequest,
     background_tasks: BackgroundTasks,
-    session_mapping: dict[SecretStr, MatchSession] = Depends(get_session_mapping),
+    redis_client: Redis = Depends(get_redis_client),
+    session_hash: str = Depends(get_session_hash),
+    session_key: str = Depends(get_session_key),
     driver: Driver = Depends(get_neo4j_driver),
 ):
     """
     Submits vectors to a match session on behalf of a client. Matching will automatically commence in the background
     after the vectors have been submitted.
     """
-    if req.session not in session_mapping:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Session doesn't exist")
 
-    match_session = session_mapping[req.session]
-    match_session.clients.add(req.client)
+    def _add_client(match_session_: MatchSession):
+        match_session_.clients.add(req.client)
 
-    background_tasks.add_task(_submit_vectors_async, req, match_session, driver)
+    match_session = update_match_session(session_key, redis_client, _add_client)
+
+    background_tasks.add_task(
+        _submit_vectors_async,
+        req,
+        match_session,
+        driver,
+        redis_client,
+        session_hash,
+        session_key,
+    )
 
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
@@ -258,24 +284,20 @@ async def submit_vectors(
 @router.post("/result", status_code=status.HTTP_200_OK, response_model=ClientResultResponse)
 async def get_results(
     req: ClientResultRequest,
-    session_mapping: dict[SecretStr, MatchSession] = Depends(get_session_mapping),
     driver: Driver = Depends(get_neo4j_driver),
+    session_hash: str = Depends(get_session_hash),
+    match_session: MatchSession = Depends(get_match_session),
 ):
     """
     Returns the match results for a client. No matches will be returned if matching hasn't concluded, unless
     explicitly specified.
     """
-    if req.session not in session_mapping:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Session doesn't exist")
-
-    match_session = session_mapping[req.session]
-
     if req.client not in match_session.clients:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Client hasn't submitted any vectors")
 
     matching_finished = True
 
-    for task in match_session.match_tasks:
+    for task in match_session.tasks:
         if not task.ready():
             matching_finished = False
             break
@@ -285,5 +307,5 @@ async def get_results(
     else:
         return ClientResultResponse(
             finished=matching_finished,
-            matches=get_matches_for_client(driver, req.session.get_secret_value(), req.client.get_secret_value()),
+            matches=get_matches_for_client(driver, session_hash, req.client.get_secret_value()),
         )

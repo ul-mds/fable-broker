@@ -7,7 +7,7 @@ from neo4j import Driver
 
 from fable_broker.config import Settings
 from fable_broker.internal.graph import connect_neo4j, insert_vectors_for_client, get_vectors_by_id, insert_matches
-from fable_broker.internal.utils import mask_string
+from fable_broker.utils import mask_string
 from fable_broker.worker.celery import celery_app
 
 
