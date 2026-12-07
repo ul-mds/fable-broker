@@ -8,51 +8,58 @@ from fable_model import HealthResponse, ServiceBaseInformation
 from fastapi import FastAPI
 from fastapi_utils.tasks import repeat_every
 from neo4j import Driver
-from pydantic import SecretStr
+import redis
 
 from fable_broker.config import Settings
-from fable_broker.dependencies import get_session_mapping
 from fable_broker.models import AppState
 from fable_broker.routers import session
 from fable_broker.internal.graph import connect_neo4j, delete_all, delete_for_session
-from fable_broker.internal.utils import mask_string
+from fable_broker.internal.state import MatchSession
 from fable_broker.version import __version__
+from fable_broker.utils import batch, cancel_and_delete_task
 
 
 logger = logging.getLogger(__name__)
 expose_docs = Settings().expose_docs
 
 
-def free_session_tasks(driver: Driver):
-    logger.debug("Running session cleanup task...")
+def clear_expired_sessions(
+    redis_client: redis.Redis,
+    driver: Driver,
+    s: Settings,
+    lock_key: str = "lock:cleanup",
+) -> None:
+    lock = redis_client.lock(f"{lock_key}:{s.redis.key_prefix}", timeout=s.redis.lock_timeout, blocking=False)
+
+    if not lock.acquire():
+        return
+
+    logger.debug("Running cleanup routine...")
+
     now = time.time()
+    n_sessions_deleted = 0
 
-    sessions_to_clear: list[SecretStr] = []
+    for keys_batch in batch(redis_client.scan_iter(match=f"{s.redis.key_prefix}:*", count=500)):
+        match_sessions = [
+            (i, MatchSession.model_validate_json(value))
+            for i, value in enumerate(redis_client.mget(keys_batch))
+            if value is not None
+        ]
 
-    # First: Collect all expired sessions.
-    for ses, match_session in get_session_mapping().items():
-        if now >= match_session.expires_at:
-            sessions_to_clear.append(ses)
+        for i, match_session in match_sessions:
+            if now >= match_session.expires_at:
+                session_hash = keys_batch[i].split(":")[-1]
+                session_key = s.redis.session_key(session_hash)
 
-    for s in sessions_to_clear:
-        logger.debug("Clearing session %s because it expired", mask_string(s.get_secret_value()))
+                for task in match_session.tasks:  # Clear all Celery tasks.
+                    cancel_and_delete_task(task)
 
-        task_ids_freed: list[str] = []
+                redis_client.unlink(session_key)  # Delete expired session from Redis.
+                delete_for_session(driver, session_hash)  # Delete everything related to the expired session from Neo4j.
 
-        # Clear tasks.
-        for task in get_session_mapping()[s].match_tasks:
-            if not task.ready():
-                task.revoke()
-            task.forget()
-            task_ids_freed.append(task.id)
+                n_sessions_deleted += 1
 
-        if len(task_ids_freed) != 0:
-            logger.debug("Freed %s task(s) for session %s", len(task_ids_freed), mask_string(s.get_secret_value()))
-
-        # Remove mapping.
-        del get_session_mapping()[s]
-        # Delete from cache.
-        delete_for_session(driver, s.get_secret_value())
+    logger.debug(f"Successfully deleted {n_sessions_deleted} session(s)")
 
 
 @asynccontextmanager
@@ -62,24 +69,40 @@ async def lifespan(app_: FastAPI) -> AsyncIterator[None]:
 
     pprl_client = PPRLClient(base_url=s.pprl_service_base_url)
     stack.callback(pprl_client.close)
+    assert pprl_client.is_healthy, "The PPRL service is not healthy"
 
     driver = connect_neo4j(s.neo4j_url)
     stack.callback(driver.close)
+    driver.verify_connectivity()
+
+    redis_pool = redis.ConnectionPool.from_url(
+        s.redis.url,
+        decode_responses=True,
+        max_connections=s.redis.max_connections_per_worker,
+        socket_connect_timeout=2,
+        socket_timeout=5,
+        health_check_interval=30,
+    )
+    stack.callback(redis_pool.close)
+    redis_client = redis.Redis(connection_pool=redis_pool)
+    stack.callback(redis_client.close)
+    assert redis_client.ping(), "Redis is not available"
 
     app_.state.app_state = AppState(
         settings=s,
         pprl_client=pprl_client,
         neo4j_driver=driver,
+        redis_client=redis_client,
     )
 
     logger.info("Clearing neo4j cache...")
     delete_all(driver)
 
-    @repeat_every(seconds=s.task_cleanup_interval, wait_first=True)
-    def _free_session_tasks():
-        free_session_tasks(driver)
+    @repeat_every(seconds=s.redis.cleanup_interval, wait_first=s.redis.cleanup_interval)
+    def _clear_expired_sessions():
+        clear_expired_sessions(redis_client, driver, s)
 
-    await _free_session_tasks()
+    await _clear_expired_sessions()
 
     yield
 

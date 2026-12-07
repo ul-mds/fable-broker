@@ -16,7 +16,7 @@ from fable_broker.internal.graph import (
     get_vector_ids_for_client,
     get_matches_for_client,
 )
-from tests.helpers import random_meta_vec, random_vec
+from tests.helpers import random_meta_vec, random_vec, random_b64
 
 
 @pytest.mark.parametrize(
@@ -50,7 +50,7 @@ def test_deserialize_bit_vector_metadata_error():
     assert str(e.value) == "Metadata string 'test' is not a key-value pair"
 
 
-def test_delete_all(graphdb_driver: Driver):
+def test_delete_all(neo4j_driver: Driver):
     def create_test_nodes_tx(tx: ManagedTransaction) -> Record:
         result = tx.run(
             """
@@ -66,17 +66,17 @@ def test_delete_all(graphdb_driver: Driver):
         result = tx.run("MATCH (n:BitVector) RETURN COUNT(n)")
         return result.single(True)[0]
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         assert s.execute_write(create_test_nodes_tx) is not None
 
-    delete_all(graphdb_driver)
+    delete_all(neo4j_driver)
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         r = s.execute_read(count_test_nodes_tx)
         assert r == 0
 
 
-def test_delete_for_session(graphdb_driver: Driver):
+def test_delete_for_session(neo4j_driver: Driver):
     def create_test_vector_node_tx(tx: ManagedTransaction, session: str) -> Record:
         return tx.run(
             "CREATE (b:BitVector {session: $session}) RETURN id(b)",
@@ -89,18 +89,18 @@ def test_delete_for_session(graphdb_driver: Driver):
             session=session,
         ).single(True)[0]
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         assert s.execute_write(create_test_vector_node_tx, session="foo") is not None
         assert s.execute_write(create_test_vector_node_tx, session="bar") is not None
 
-    delete_for_session(graphdb_driver, "foo")
+    delete_for_session(neo4j_driver, "foo")
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         assert s.execute_read(count_session_vector_tx, session="foo") == 0
         assert s.execute_read(count_session_vector_tx, session="bar") == 1
 
 
-def test_insert_vector_for_client(graphdb_driver: Driver, rng: Random):
+def test_insert_vector_for_client(neo4j_driver: Driver, rng: Random):
     def count_client_vector_tx(tx: ManagedTransaction, session: str, client: str) -> int:
         return tx.run(
             "MATCH (b:BitVector { session: $session, client: $client }) RETURN COUNT(b)",
@@ -113,7 +113,7 @@ def test_insert_vector_for_client(graphdb_driver: Driver, rng: Random):
     assert (
         len(
             insert_vectors_for_client(
-                graphdb_driver,
+                neo4j_driver,
                 "foosession",
                 "fooclient",
                 [random_meta_vec(rng) for _ in range(0, vec_count)],
@@ -122,14 +122,14 @@ def test_insert_vector_for_client(graphdb_driver: Driver, rng: Random):
         == vec_count
     )
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         assert s.execute_read(count_client_vector_tx, session="foosession", client="fooclient") == vec_count
 
 
-def test_get_vectors_by_id(graphdb_driver: Driver, rng: Random):
+def test_get_vectors_by_id(neo4j_driver: Driver, rng: Random):
     b1, b2 = random_vec(rng), random_vec(rng)
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         id_0 = s.execute_write(
             lambda tx: tx.run(
                 f'CREATE (b:BitVector {{id: "{b1.id}", value: "{b1.value}"}}) RETURN elementId(b)'
@@ -142,16 +142,16 @@ def test_get_vectors_by_id(graphdb_driver: Driver, rng: Random):
             ).single(True)[0]
         )
 
-    vectors = get_vectors_by_id(graphdb_driver, [id_0, id_1])
+    vectors = get_vectors_by_id(neo4j_driver, [id_0, id_1])
 
     assert b1 in vectors
     assert b2 in vectors
 
 
-def test_get_meta_vectors_by_id(graphdb_driver: Driver, rng: Random):
+def test_get_meta_vectors_by_id(neo4j_driver: Driver, rng: Random):
     b1, b2 = random_meta_vec(rng), random_meta_vec(rng)
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         id_0 = s.execute_write(
             lambda tx: tx.run(
                 f'''
@@ -178,7 +178,7 @@ def test_get_meta_vectors_by_id(graphdb_driver: Driver, rng: Random):
             ).single(True)[0]
         )
 
-    vectors = get_meta_vectors_by_id(graphdb_driver, [id_0, id_1])
+    vectors = get_meta_vectors_by_id(neo4j_driver, [id_0, id_1])
 
     assert b1 in vectors
     assert b2 in vectors
@@ -194,14 +194,14 @@ def test_get_meta_vectors_by_id(graphdb_driver: Driver, rng: Random):
     ],
 )
 def test_insert_matches(
-    graphdb_driver: Driver,
+    neo4j_driver: Driver,
     rng: Random,
     similarities: list[float],
     aggregated_similarity: float | None,
 ):
     b1, b2 = random_vec(rng), random_vec(rng)
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         id_0: int = s.execute_write(
             lambda tx: tx.run(
                 f'''
@@ -233,7 +233,7 @@ def test_insert_matches(
         )
 
     rel_ids = insert_matches(
-        graphdb_driver,
+        neo4j_driver,
         session="session",
         domain_client="client1",
         range_client="client2",
@@ -242,7 +242,7 @@ def test_insert_matches(
 
     assert len(rel_ids) == 1
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         r = s.execute_read(
             lambda tx: tx.run(
                 f'''
@@ -261,9 +261,9 @@ def test_insert_matches(
         assert r[3] == aggregated_similarity if aggregated_similarity is not None else -1
 
 
-def test_insert_empty_matches(graphdb_driver):
+def test_insert_empty_matches(neo4j_driver):
     rel_ids = insert_matches(
-        graphdb_driver,
+        neo4j_driver,
         session="session",
         domain_client="client1",
         range_client="client2",
@@ -273,15 +273,15 @@ def test_insert_empty_matches(graphdb_driver):
     assert rel_ids == []
 
 
-def test_get_vector_ids_for_client(graphdb_driver: Driver):
-    with graphdb_driver.session() as s:
+def test_get_vector_ids_for_client(neo4j_driver: Driver):
+    with neo4j_driver.session() as s:
         id_0: int = s.execute_write(
             lambda tx: tx.run('CREATE (b:BitVector {session: "session", client: "client"}) RETURN elementId(b)').single(
                 True
             )[0]
         )
 
-    vec_ids = get_vector_ids_for_client(graphdb_driver, "session", "client")
+    vec_ids = get_vector_ids_for_client(neo4j_driver, "session", "client")
 
     assert vec_ids == [id_0]
 
@@ -296,19 +296,20 @@ def test_get_vector_ids_for_client(graphdb_driver: Driver):
     ],
 )
 def test_get_matches_for_client(
-    graphdb_driver: Driver,
+    neo4j_driver: Driver,
     rng: Random,
     similarities: list[float],
     aggregated_similarity: float | None,
 ):
     b1, b2 = random_meta_vec(rng), random_meta_vec(rng)
+    session = random_b64(rng)
 
-    with graphdb_driver.session() as s:
+    with neo4j_driver.session() as s:
         s.execute_write(
             lambda tx: tx.run(
                 f'''
                 CREATE (:BitVector {{
-                  session: "session",
+                  session: "{session}",
                   client: "client1",
                   id: "{b1.id}",
                   value: "{b1.value}",
@@ -319,7 +320,7 @@ def test_get_matches_for_client(
                   aggregatedSimilarity: {aggregated_similarity if aggregated_similarity is not None else -1}
                 }}]->
                 (:BitVector {{
-                  session: "session",
+                  session: "{session}",
                   client: "client2",
                   id: "{b2.id}",
                   value: "{b2.value}",
@@ -329,7 +330,7 @@ def test_get_matches_for_client(
             )
         )
 
-    assert get_matches_for_client(graphdb_driver, "session", "client1") == [
+    assert get_matches_for_client(neo4j_driver, session, "client1") == [
         MatchedClientVector(
             vector=b1,
             similarities=similarities,
@@ -338,7 +339,7 @@ def test_get_matches_for_client(
         ),
     ]
 
-    assert get_matches_for_client(graphdb_driver, "session", "client2") == [
+    assert get_matches_for_client(neo4j_driver, session, "client2") == [
         MatchedClientVector(
             vector=b2,
             similarities=similarities,

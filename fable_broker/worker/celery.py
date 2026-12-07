@@ -5,7 +5,7 @@ from celery import Celery
 from fable_broker.config import Settings
 
 
-celery_app = Celery("worker", broker=Settings().amqp_url, backend=Settings().redis_url)
+celery_app = Celery("worker", broker=Settings().amqp_url, backend=Settings().redis.url)
 
 celery_app.autodiscover_tasks(["fable_broker.worker"])
 
