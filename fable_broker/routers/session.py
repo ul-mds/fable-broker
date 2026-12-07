@@ -319,7 +319,7 @@ async def get_results(
 
     if not matching_finished and not req.show_unfinished_results:
         logger.info(
-            "Returned not matches because matching hasn't finished and 'show_unfinished_results' is set to False."
+            "Returned no matches because matching hasn't finished and 'show_unfinished_results' is set to False."
         )
         return ClientResultResponse(finished=matching_finished, matches=[])
     else:
