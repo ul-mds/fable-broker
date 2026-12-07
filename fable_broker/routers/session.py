@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import time
 import hmac
 import logging
@@ -95,8 +96,11 @@ async def create_session(
     else:
         redis_client.set(session_key, match_session.model_dump_json(), nx=True)
 
-    logger.debug(
-        f"Created a new session under the hash {session_key}, expires at {exp_ts} ({req.expires_in} seconds from now)"
+    logger.info(
+        "Created a new session under the key %s, expires at %s (%s seconds from now)",
+        session_key,
+        datetime.fromtimestamp(exp_ts, tz=timezone.utc).isoformat(),
+        req.expires_in,
     )
 
     return SessionCreationResponse(session=req.session, token=session_token, expires_at=exp_ts)
@@ -119,7 +123,7 @@ async def _delete_session_async(
     match_session: MatchSession,
     driver: Driver,
 ):
-    logger.debug(f"Session cancellation requested, stopping tasks and deleting data for {session_hash}...")
+    logger.debug("Session cancellation requested, stopping tasks and deleting data for %s...", session_hash)
 
     for task in match_session.tasks:
         cancel_and_delete_task(task)
@@ -146,6 +150,8 @@ async def delete_session(
 
     background_tasks.add_task(_delete_session_async, session_hash, match_session, driver)
     redis_client.unlink(session_key)
+
+    logger.info("Successfully deleted session %s", session_hash)
 
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
@@ -175,8 +181,11 @@ async def refresh_session(
 
     update_match_session(session_key, redis_client, _update_expiration)
 
-    logger.debug(
-        f"Refreshed session {session_hash}, expires at {exp_ts} ({settings.refresh_session_interval} seconds from now)"
+    logger.info(
+        "Refreshed session %s, expires at %s (%s seconds from now)",
+        session_hash,
+        datetime.fromtimestamp(exp_ts, tz=timezone.utc).isoformat(),
+        settings.refresh_session_interval,
     )
 
     return SessionUpdateResponse(
@@ -193,7 +202,11 @@ async def _submit_vectors_async(
     session_hash: str,
     session_key: str,
 ):
-    logger.debug(f"Preparing {len(req.vectors)} vectors from client {mask_string(req.client.get_secret_value())}...")
+    logger.debug(
+        "Preparing %s vectors from client %s...",
+        len(req.vectors),
+        mask_string(req.client.get_secret_value()),
+    )
 
     new_tasks: list[AsyncResult] = []
 
@@ -230,7 +243,7 @@ async def _submit_vectors_async(
         update_match_session(session_key, redis_client, _append_task)
         return
 
-    logger.debug(f"Submitting task to perform matching against {len(range_lst)} other client(s)...")
+    logger.debug("Submitting task to perform matching against %s other client(s)...", len(range_lst))
 
     task: AsyncResult = match_and_persist.delay(
         VectorMatchBatch(
@@ -278,6 +291,8 @@ async def submit_vectors(
         session_key,
     )
 
+    logger.info("Successfully submitted %s vectors", len(req.vectors))
+
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -303,9 +318,22 @@ async def get_results(
             break
 
     if not matching_finished and not req.show_unfinished_results:
+        logger.info(
+            "Returned no matches because matching hasn't finished and 'show_unfinished_results' is set to False."
+        )
         return ClientResultResponse(finished=matching_finished, matches=[])
     else:
+        matches = get_matches_for_client(driver, session_hash, req.client.get_secret_value())
+
+        logger.info(
+            "Successfully returned %s matches for %s session %s ('show_unfinished_results' set to %s)",
+            len(matches),
+            "finished" if matching_finished else "unfinished",
+            session_hash,
+            str(req.show_unfinished_results),
+        )
+
         return ClientResultResponse(
             finished=matching_finished,
-            matches=get_matches_for_client(driver, session_hash, req.client.get_secret_value()),
+            matches=matches,
         )

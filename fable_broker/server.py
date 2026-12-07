@@ -59,7 +59,7 @@ def clear_expired_sessions(
 
                 n_sessions_deleted += 1
 
-    logger.debug(f"Successfully deleted {n_sessions_deleted} session(s)")
+    logger.debug("Successfully deleted %s session(s)", n_sessions_deleted)
 
 
 @asynccontextmanager
@@ -104,9 +104,12 @@ async def lifespan(app_: FastAPI) -> AsyncIterator[None]:
 
     await _clear_expired_sessions()
 
+    logger.info("The Broker service (v%s) successfully started", __version__)
+
     yield
 
     stack.close()
+    logger.info("The Broker service successfully stopped")
 
 
 app = FastAPI(

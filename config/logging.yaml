@@ -31,7 +31,5 @@ root:
   handlers: [console, file]
 
 loggers:
-  httpx:
-    level: WARNING
-    propagate: true
-    handlers: []
+  fable_broker:
+    level: DEBUG
