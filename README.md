@@ -18,7 +18,8 @@ To be fully operational, the broker needs the following services to be available
 
 - [Neo4j](https://neo4j.com/) as a graph database to store vectors as vertices and matches as edges.
 - AMQP service (e.g. [RabbitMQ](https://www.rabbitmq.com/)) as a broker for communicating with workers.
-- [Redis](https://redis.io/) as a result backend to store the state of tasks.
+- [Redis](https://redis.io/) as a result backend to store the state of tasks and to share the application state between multiple
+  processes.
 - [FABLE PPRL Service](https://github.com/ul-mds/fable-pprl-service/) which is responsible for performing the matching
 tasks.
 
@@ -339,16 +340,19 @@ The following table shows all available configuration options.
 These variables can either be defined in `.env` or in the `environment` section of the containers defined inside the
 `docker-compose.yml` file.
 
-| **Environment variable** | **Description**                                                                     | **Default**                         |
-|--------------------------|-------------------------------------------------------------------------------------|-------------------------------------|
-| PPRL_SERVICE_BASE_URL    | Base URL for the PPRL service to be able to perform matching.                       | http://localhost:8080               |
-| NEO4J_URL                | URL where Neo4j is available to persist matches.                                    | bolt://localhost:7687               |
-| AMQP_URL                 | URL where the message broker is available to communicate with workers.              | amqp://guest:guest@localhost:5672// |
-| REDIS_URL                | URL where Redis is available which is used as the result backend for the workers.   | redis://localhost:6379/0            |
-| MAX_SESSION_TIMEOUT      | The maximum value for the lifetime of a session in seconds.                         | 3600                                |
-| REFRESH_SESSION_INTERVAL | New lifetime of a session in seconds after a session gets refreshed.<sup>1)</sup>   | 3600                                |
-| TASK_CLEANUP_INTERVAL    | Time in seconds that is waited until the service checks again for expired sessions. | 10                                  |
-| EXPOSE_DOCS              | If set to true, all FastAPI documentation endpoints are exposed.<sup>2)</sup>       | 1                                   |
+| **Environment variable**          | **Description**                                                                                                           | **Default**                         |
+|-----------------------------------|---------------------------------------------------------------------------------------------------------------------------|-------------------------------------|
+| PPRL_SERVICE_BASE_URL             | Base URL for the PPRL service to be able to perform matching.                                                             | http://localhost:8080               |
+| NEO4J_URL                         | URL where Neo4j is available to persist matches.                                                                          | bolt://localhost:7687               |
+| AMQP_URL                          | URL where the message broker is available to communicate with workers.                                                    | amqp://guest:guest@localhost:5672// |
+| REDIS__URL                        | URL where Redis is available which is used as the result backend for the workers.                                         | redis://localhost:6379/0            |
+| REDIS__CLEANUP_INTERVAL           | Interval in seconds of the cleanup routine. If a session is expired, all associated data is deleted from Redis and Neo4j. | 10                                  |
+| REDIS__KEY_PREFIX                 | String that is used as a prefix for all keys that the service creates.                                                    | fable-broker                        |
+| REDIS__MAX_CONNECTIONS_PER_WORKER | Limit of the connection pool per worker process.                                                                          | 50                                  |
+| MAX_SESSION_TIMEOUT               | The maximum value for the lifetime of a session in seconds.                                                               | 3600                                |
+| REFRESH_SESSION_INTERVAL          | New lifetime of a session in seconds after a session gets refreshed.<sup>1)</sup>                                         | 3600                                |
+| TASK_CLEANUP_INTERVAL             | Time in seconds that is waited until the service checks again for expired sessions.                                       | 10                                  |
+| EXPOSE_DOCS                       | If set to true, all FastAPI documentation endpoints are exposed.<sup>2)</sup>                                             | 1                                   |
 
 <sup>1)</sup> After a session got refreshed, this session will expire in `REFRESH_SESSION_INTERVAL` seconds.<br>
 <sup>2)</sup> The documentation endpoints are `/openapi.json`, `/docs` and `/redoc`.
@@ -356,11 +360,11 @@ These variables can either be defined in `.env` or in the `environment` section 
 ## Development and running tests
 
 Tests are implemented with [pytest](https://pypi.org/project/pytest/).
-Set up tests by copying `.env.example` into a new file called `.env` and spin up all necessary containers.
-Pre-existing environment variables take precedence and will not be overwritten by the contents of `.env`.
+Set up tests by copying `.env.example` into a new file called `.env.test` and spin up all necessary containers.
+Pre-existing environment variables take precedence and will not be overwritten by the contents of `.env.test`.
 
 ```bash
-cp .env.example .env
+cp .env.example .env.test
 docker compose -f tests/docker-compose.yml up -d
 ```
 
