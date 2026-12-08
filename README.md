@@ -351,7 +351,6 @@ These variables can either be defined in `.env` or in the `environment` section 
 | REDIS__MAX_CONNECTIONS_PER_WORKER | Limit of the connection pool per worker process.                                                                          | 50                                  |
 | MAX_SESSION_TIMEOUT               | The maximum value for the lifetime of a session in seconds.                                                               | 3600                                |
 | REFRESH_SESSION_INTERVAL          | New lifetime of a session in seconds after a session gets refreshed.<sup>1)</sup>                                         | 3600                                |
-| TASK_CLEANUP_INTERVAL             | Time in seconds that is waited until the service checks again for expired sessions.                                       | 10                                  |
 | EXPOSE_DOCS                       | If set to true, all FastAPI documentation endpoints are exposed.<sup>2)</sup>                                             | 1                                   |
 
 <sup>1)</sup> After a session got refreshed, this session will expire in `REFRESH_SESSION_INTERVAL` seconds.<br>
