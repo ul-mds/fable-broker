@@ -4,7 +4,7 @@ import redis.client
 from celery.result import AsyncResult
 from fable_model.match import MatchConfig
 from fastapi import HTTPException, status
-from pydantic import SecretStr, BaseModel, Field, field_serializer, field_validator, ConfigDict, ValidationError
+from pydantic import BaseModel, Field, field_serializer, field_validator, ConfigDict, ValidationError
 from redis import Redis
 
 from fable_broker.worker.celery import celery_app
@@ -18,7 +18,7 @@ class MatchSession(BaseModel):
     config: MatchConfig
     token: str  # The model only holds the hashed token.
     expires_at: int
-    clients: set[SecretStr] = Field(default_factory=set)
+    clients: set[str] = Field(default_factory=set)  # The model only holds hashed client IDs.
     tasks: list[AsyncResult] = Field(default_factory=list)
 
     @field_serializer("tasks")
@@ -32,10 +32,6 @@ class MatchSession(BaseModel):
         if isinstance(value, list):
             return [AsyncResult(v, app=celery_app) for v in value]
         return value
-
-    @field_serializer("clients")
-    def serialize_clients(self, value: set[SecretStr]) -> set[str]:
-        return {client.get_secret_value() for client in value}
 
 
 def find_match_session(session_key: str, redis_client: Redis) -> MatchSession:

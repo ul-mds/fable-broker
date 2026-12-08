@@ -7,7 +7,6 @@ from neo4j import Driver
 
 from fable_broker.config import Settings
 from fable_broker.internal.graph import connect_neo4j, insert_vectors_for_client, get_vectors_by_id, insert_matches
-from fable_broker.utils import mask_string
 from fable_broker.worker.celery import celery_app
 
 
@@ -54,7 +53,7 @@ def get_pprl_client() -> PPRLClient:
 def persist_client_vectors(session: str, client: str, vectors: list[dict]):
     driver = get_neo4j_driver()
 
-    logger.info("Storing %d vectors for client %s...", len(vectors), mask_string(client))
+    logger.info("Storing %d vectors for client %s...", len(vectors), client)
     vector_ids = insert_vectors_for_client(
         driver,
         session,
@@ -75,7 +74,7 @@ def match_and_persist(raw_batch: dict):
     logger.info(
         "Fetching %d vectors for client %s...",
         len(batch.domain.ids),
-        mask_string(batch.domain.client.get_secret_value()),
+        batch.domain.client.get_secret_value(),
     )
     domain_vectors = get_vectors_by_id(driver, batch.domain.ids)
 
@@ -83,7 +82,7 @@ def match_and_persist(raw_batch: dict):
         logger.info(
             "Fetching %d vectors for client %s...",
             len(range_batch.ids),
-            mask_string(range_batch.client.get_secret_value()),
+            range_batch.client.get_secret_value(),
         )
         range_vectors = get_vectors_by_id(driver, range_batch.ids)
 

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from neo4j import Driver
 from pydantic import SecretStr
 
+from fable_broker.utils import hash_string
 from tests.helpers import random_meta_vec, assert_eventually, detail_of
 
 
@@ -49,7 +50,14 @@ def test_submit(
     assert r.status_code == status.HTTP_202_ACCEPTED
 
     def check_vector_persist():
-        assert get_client_vector_count(neo4j_driver, session_hash, client.get_secret_value()) == target_vec_count
+        assert (
+            get_client_vector_count(
+                neo4j_driver,
+                session_hash,
+                hash_string(client.get_secret_value()),
+            )
+            == target_vec_count
+        )
 
     assert_eventually(check_vector_persist)
 

@@ -35,11 +35,12 @@ from fable_broker.dependencies import (
     get_match_session,
     get_session_key,
     get_session_hash,
+    get_client_hash,
 )
 from fable_broker.internal.graph import delete_for_session, get_vector_ids_for_client, get_matches_for_client
 from fable_broker.internal.state import MatchSession, update_match_session
 from fable_broker.worker.tasks import persist_client_vectors, match_and_persist
-from fable_broker.utils import hash_string, random_vector, mask_string, cancel_and_delete_task
+from fable_broker.utils import hash_string, random_vector, cancel_and_delete_task
 
 
 logger = logging.getLogger(__name__)
@@ -201,11 +202,12 @@ async def _submit_vectors_async(
     redis_client: Redis,
     session_hash: str,
     session_key: str,
+    client_hash: str,
 ):
     logger.debug(
         "Preparing %s vectors from client %s...",
         len(req.vectors),
-        mask_string(req.client.get_secret_value()),
+        client_hash,
     )
 
     new_tasks: list[AsyncResult] = []
@@ -215,7 +217,7 @@ async def _submit_vectors_async(
 
     task: AsyncResult = persist_client_vectors.delay(
         session_hash,
-        req.client.get_secret_value(),
+        client_hash,
         [v.model_dump() for v in req.vectors],
     )
 
@@ -228,13 +230,13 @@ async def _submit_vectors_async(
     range_lst: list[ClientVectorBatch] = []
 
     for other_client in match_session.clients:
-        if req.client == other_client:
+        if client_hash == other_client:
             continue
 
         range_lst.append(
             ClientVectorBatch(
-                client=other_client,
-                ids=get_vector_ids_for_client(driver, session_hash, other_client.get_secret_value()),
+                client=SecretStr(other_client),  # TODO: does not have to be a secret
+                ids=get_vector_ids_for_client(driver, session_hash, other_client),
             )
         )
 
@@ -248,7 +250,7 @@ async def _submit_vectors_async(
     task: AsyncResult = match_and_persist.delay(
         VectorMatchBatch(
             domain=ClientVectorBatch(
-                client=req.client,
+                client=SecretStr(client_hash),  # TODO: does not have to be a secret
                 ids=vector_ids,
             ),
             range=range_lst,
@@ -270,6 +272,7 @@ async def submit_vectors(
     session_hash: str = Depends(get_session_hash),
     session_key: str = Depends(get_session_key),
     driver: Driver = Depends(get_neo4j_driver),
+    client_hash: str = Depends(get_client_hash),
 ):
     """
     Submits vectors to a match session on behalf of a client. Matching will automatically commence in the background
@@ -277,7 +280,7 @@ async def submit_vectors(
     """
 
     def _add_client(match_session_: MatchSession):
-        match_session_.clients.add(req.client)
+        match_session_.clients.add(client_hash)
 
     match_session = update_match_session(session_key, redis_client, _add_client)
 
@@ -289,9 +292,15 @@ async def submit_vectors(
         redis_client,
         session_hash,
         session_key,
+        client_hash,
     )
 
-    logger.info("Successfully submitted %s vectors", len(req.vectors))
+    logger.info(
+        "Successfully submitted %s vectors to session %s for client %s",
+        len(req.vectors),
+        session_hash,
+        client_hash,
+    )
 
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
@@ -302,12 +311,13 @@ async def get_results(
     driver: Driver = Depends(get_neo4j_driver),
     session_hash: str = Depends(get_session_hash),
     match_session: MatchSession = Depends(get_match_session),
+    client_hash: str = Depends(get_client_hash),
 ):
     """
     Returns the match results for a client. No matches will be returned if matching hasn't concluded, unless
     explicitly specified.
     """
-    if req.client not in match_session.clients:
+    if client_hash not in match_session.clients:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Client hasn't submitted any vectors")
 
     matching_finished = True
@@ -319,17 +329,21 @@ async def get_results(
 
     if not matching_finished and not req.show_unfinished_results:
         logger.info(
-            "Returned no matches because matching hasn't finished and 'show_unfinished_results' is set to False."
+            "Returned no matches for session %s for client %s because matching hasn't finished and "
+            "'show_unfinished_results' is set to False.",
+            session_hash,
+            client_hash,
         )
         return ClientResultResponse(finished=matching_finished, matches=[])
     else:
-        matches = get_matches_for_client(driver, session_hash, req.client.get_secret_value())
+        matches = get_matches_for_client(driver, session_hash, client_hash)
 
         logger.info(
-            "Successfully returned %s matches for %s session %s ('show_unfinished_results' set to %s)",
+            "Successfully returned %s matches for %s session %s for client %s ('show_unfinished_results' set to %s)",
             len(matches),
             "finished" if matching_finished else "unfinished",
             session_hash,
+            client_hash,
             str(req.show_unfinished_results),
         )
 
