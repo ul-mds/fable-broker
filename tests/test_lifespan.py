@@ -61,7 +61,7 @@ def test_lifespan_expired_session_is_cleaned_up(monkeypatch, rng, redis_client, 
         assert r.status_code == status.HTTP_202_ACCEPTED
 
         def _wait_for_neo4j_to_update(count: int):
-            assert get_client_vector_count(neo4j_driver, session_hash, dummy_client) == count
+            assert get_client_vector_count(neo4j_driver, session_hash, hash_string(dummy_client)) == count
 
         assert_eventually(lambda: _wait_for_neo4j_to_update(1))
 

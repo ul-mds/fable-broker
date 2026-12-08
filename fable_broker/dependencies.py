@@ -2,7 +2,7 @@ import secrets
 from typing import Annotated
 
 from fable_client import PPRLClient
-from fable_model import BaseSessionModel
+from fable_model import BaseSessionModel, BaseClientModel
 from fastapi import Depends, Request, HTTPException, status
 from neo4j import Driver
 from pydantic import SecretStr, ValidationError
@@ -39,7 +39,7 @@ def get_pprl_client(state: Annotated[AppState, Depends(get_app_state)]) -> PPRLC
 
 
 async def get_session_hash(request: Request) -> str:
-    session = request.path_params.get("session")
+    session = request.path_params.get("session")  # For endpoint GET /session/{session}
 
     if session is None:
         try:
@@ -66,3 +66,15 @@ def get_match_session(
     redis_client: Annotated[Redis, Depends(get_redis_client)],
 ) -> MatchSession:
     return find_match_session(session_key, redis_client)
+
+
+async def get_client_hash(request: Request) -> str:
+    try:
+        client = BaseClientModel.model_validate(await request.json()).client.get_secret_value()
+    except (ValidationError, ValueError):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Request body must contain a valid 'client' key.",
+        )
+
+    return hash_string(client)
